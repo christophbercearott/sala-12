@@ -1,0 +1,87 @@
+services:
+  vllm:
+    image: vllm/vllm-openai:v0.6.6
+    runtime: nvidia
+    ports:
+      - "8000:8000"
+    volumes:
+      - ~/.cache/huggingface:/root/.cache/huggingface
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+    command: >
+      --model Qwen/Qwen2.5-14B-Instruct-AWQ
+      --max-model-len 2048
+      --gpu-memory-utilization 0.75
+      --host 0.0.0.0
+      --enforce-eager
+      --quantization awq_marlin
+      --cpu-offload-gb 3
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/v1/models"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  liveportrait:
+    build: ./liveportrait
+    runtime: nvidia
+    ports:
+      - "7860:7860"
+    volumes:
+      - ./portrait.png:/data/portrait.png
+      - lp_checkpoints:/root/FasterLivePortrait/checkpoints  # persist ~5GB models
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - PYTHONUNBUFFERED=1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7860/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  whisper:
+    image: fedirz/faster-whisper-server:latest-cuda
+    ports:
+      - "8001:8000"
+    environment:
+      - WHISPER__MODEL=Systran/faster-whisper-medium
+      - WHISPER__DEVICE=cpu
+      - NVIDIA_VISIBLE_DEVICES=
+
+  mission:
+    image: python:3.11-slim
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./app:/app
+      - ./cert.pem:/certs/cert.pem
+      - ./key.pem:/certs/key.pem
+      - ./portrait.png:/data/portrait.png
+    working_dir: /app
+    command: bash -c "pip install fastapi uvicorn httpx python-multipart edge-tts -q && uvicorn main:app --host 0.0.0.0 --port 3000 --ssl-certfile /certs/cert.pem --ssl-keyfile /certs/key.pem"
+    depends_on:
+      vllm:
+        condition: service_healthy
+      whisper:
+        condition: service_started
+      liveportrait:
+        condition: service_started
+
+volumes:
+  lp_checkpoints:   # survives rebuild — models nu se re-descarca
